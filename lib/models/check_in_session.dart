@@ -17,7 +17,6 @@ class CheckInSession {
   final int? painScore;
   final int? moodScore;
   final String? painLocation;
-  final bool crisisFlagged;
 
   const CheckInSession({
     required this.id,
@@ -33,7 +32,6 @@ class CheckInSession {
     this.painScore,
     this.moodScore,
     this.painLocation,
-    this.crisisFlagged = false,
   });
 
   String get contextLabel {
@@ -41,7 +39,7 @@ class CheckInSession {
       case SessionContext.morning: return 'Morning check-in';
       case SessionContext.afternoon: return 'Afternoon check-in';
       case SessionContext.evening: return 'Evening check-in';
-      case SessionContext.adhoc: return 'Chat with Cura';
+      case SessionContext.adhoc: return 'Chat with Kera';
     }
   }
 
@@ -63,7 +61,6 @@ class CheckInSession {
       painScore: json['pain_score'] as int?,
       moodScore: json['mood_score'] as int?,
       painLocation: json['pain_location'] as String?,
-      crisisFlagged: json['crisis_flagged'] as bool? ?? false,
     );
   }
 

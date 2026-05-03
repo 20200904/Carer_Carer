@@ -7,7 +7,7 @@ import '../models/user_profile.dart';
 import '../models/check_in_session.dart';
 import '../models/medication.dart';
 import '../models/appointment.dart';
-import '../models/emergency_contact.dart';
+import '../models/reminder.dart';
 
 class SupabaseService {
   static const _localProfileKey = 'local_user_profile';
@@ -104,42 +104,6 @@ class SupabaseService {
     );
   }
 
-  // ─── Emergency Contacts ──────────────────────────────────────────────────
-
-  Future<List<EmergencyContact>> fetchEmergencyContacts() async {
-    final uid = currentUserId;
-    if (uid == null) return [];
-    try {
-      final data = await _client
-          .from('emergency_contacts')
-          .select()
-          .eq('user_id', uid)
-          .order('priority');
-      return (data as List).map((d) => EmergencyContact.fromJson(d)).toList();
-    } catch (e) {
-      _log.e('fetchEmergencyContacts error: $e');
-      return [];
-    }
-  }
-
-  Future<void> upsertEmergencyContact(EmergencyContact contact) async {
-    try {
-      await _client.from('emergency_contacts').upsert(contact.toJson());
-    } catch (e) {
-      _log.e('upsertEmergencyContact error: $e');
-      rethrow;
-    }
-  }
-
-  Future<void> deleteEmergencyContact(String id) async {
-    try {
-      await _client.from('emergency_contacts').delete().eq('id', id);
-    } catch (e) {
-      _log.e('deleteEmergencyContact error: $e');
-      rethrow;
-    }
-  }
-
   // ─── Check-in Sessions ───────────────────────────────────────────────────
 
   Future<String?> createSession(CheckInSession session) async {
@@ -151,7 +115,6 @@ class SupabaseService {
         'twilio_call_sid': session.twilioCallSid,
         'started_at': session.startedAt.toIso8601String(),
         'transcript': [],
-        'crisis_flagged': false,
       }).select('id').single();
       return (data as Map<String, dynamic>)['id'] as String?;
     } catch (e) {
@@ -169,7 +132,7 @@ class SupabaseService {
     int? painScore,
     int? moodScore,
     String? painLocation,
-    required bool crisisFlagged,
+    int? dayHeaviness,
   }) async {
     try {
       final durationSeconds = endedAt.difference(startedAt).inSeconds;
@@ -181,7 +144,7 @@ class SupabaseService {
         'pain_score': painScore,
         'mood_score': moodScore,
         'pain_location': painLocation,
-        'crisis_flagged': crisisFlagged,
+        'day_heaviness': dayHeaviness,
       }).eq('id', sessionId);
     } catch (e) {
       _log.e('finalizeSession error: $e');
@@ -207,19 +170,82 @@ class SupabaseService {
   }
 
   Future<List<Map<String, dynamic>>> fetchWeeklyMetrics() async {
+    return fetchMetricsSince(days: 7);
+  }
+
+  /// Fetches per-session score rows for the last [days] days (used for the
+  /// rolling burden index in History). `day_heaviness` is the carer's
+  /// self-reported "how heavy did today feel?" answer from the evening
+  /// check-in — burden_service treats it as ground truth when present.
+  Future<List<Map<String, dynamic>>> fetchMetricsSince({int days = 30}) async {
     final uid = currentUserId;
     if (uid == null) return [];
-    final sevenDaysAgo = DateTime.now().subtract(const Duration(days: 7));
+    final since = DateTime.now().subtract(Duration(days: days));
     try {
       final data = await _client
           .from('check_in_sessions')
-          .select('started_at, sleep_score, pain_score, mood_score')
+          .select(
+            'started_at, sleep_score, pain_score, mood_score, day_heaviness',
+          )
           .eq('user_id', uid)
-          .gte('started_at', sevenDaysAgo.toIso8601String())
+          .gte('started_at', since.toIso8601String())
           .order('started_at');
       return List<Map<String, dynamic>>.from(data as List);
     } catch (e) {
-      _log.e('fetchWeeklyMetrics error: $e');
+      _log.e('fetchMetricsSince error: $e');
+      return [];
+    }
+  }
+
+  /// Total active medication count — one of the burden index inputs.
+  Future<int> fetchActiveMedicationCount() async {
+    final uid = currentUserId;
+    if (uid == null) return 0;
+    try {
+      final data = await _client
+          .from('medications')
+          .select('id')
+          .eq('user_id', uid)
+          .eq('is_active', true);
+      return (data as List).length;
+    } catch (e) {
+      _log.e('fetchActiveMedicationCount error: $e');
+      return 0;
+    }
+  }
+
+  /// Appointments scheduled between [from] and [to]. Used as appointment-density
+  /// input to the burden index (past windows) and the upcoming-load score
+  /// (future windows).
+  Future<List<DateTime>> fetchAppointmentDates({
+    required DateTime from,
+    required DateTime to,
+  }) async {
+    final uid = currentUserId;
+    if (uid == null) return [];
+    try {
+      final data = await _client
+          .from('appointments')
+          .select('appointment_date, appointment_time')
+          .eq('user_id', uid)
+          .gte('appointment_date', from.toIso8601String().substring(0, 10))
+          .lte('appointment_date', to.toIso8601String().substring(0, 10));
+      return (data as List)
+          .map<DateTime?>((row) {
+            final r = row as Map<String, dynamic>;
+            final date = r['appointment_date'] as String?;
+            if (date == null) return null;
+            final time = (r['appointment_time'] as String?) ?? '00:00';
+            try {
+              return DateTime.parse('${date}T$time');
+            } catch (_) {
+              return null;
+            }
+          })
+          .whereType<DateTime>()
+          .toList();
+    } catch (e) {
+      _log.e('fetchAppointmentDates error: $e');
       return [];
     }
   }
@@ -281,32 +307,49 @@ class SupabaseService {
     }
   }
 
-  // ─── Emergency Events ────────────────────────────────────────────────────
+  // ─── Reminders ───────────────────────────────────────────────────────────
 
-  Future<void> logEmergencyEvent({
-    required String triggerType,
-    String? triggerText,
-    required int levelReached,
-    bool contactCalled = false,
-    bool smsSent = false,
-    bool call999 = false,
-    String? sessionId,
-  }) async {
-    final uid = currentUserId;
-    if (uid == null) return;
+  /// Persist a new reminder. The actual notification scheduling lives in
+  /// [ReminderService] — this only owns the durable record.
+  Future<void> saveReminder(Reminder reminder) async {
     try {
-      await _client.from('emergency_events').insert({
-        'user_id': uid,
-        'trigger_type': triggerType,
-        'trigger_text': triggerText,
-        'level_reached': levelReached,
-        'emergency_contact_called': contactCalled,
-        'sms_sent': smsSent,
-        'call_999_initiated': call999,
-        'session_id': sessionId,
-      });
+      await _client.from('reminders').insert(reminder.toJson());
     } catch (e) {
-      _log.e('logEmergencyEvent error: $e');
+      _log.e('saveReminder error: $e');
+      rethrow;
+    }
+  }
+
+  /// Active reminders for the current user, newest first.
+  Future<List<Reminder>> fetchActiveReminders() async {
+    final uid = currentUserId;
+    if (uid == null) return [];
+    try {
+      final data = await _client
+          .from('reminders')
+          .select()
+          .eq('user_id', uid)
+          .eq('is_active', true)
+          .order('created_at', ascending: false);
+      return (data as List)
+          .map((d) => Reminder.fromJson(d as Map<String, dynamic>))
+          .toList();
+    } catch (e) {
+      _log.e('fetchActiveReminders error: $e');
+      return [];
+    }
+  }
+
+  /// Soft-delete a reminder. We keep the row for audit / future undo and just
+  /// flip `is_active` — RLS still scopes it to the owning carer.
+  Future<void> deactivateReminder(String reminderId) async {
+    try {
+      await _client
+          .from('reminders')
+          .update({'is_active': false}).eq('id', reminderId);
+    } catch (e) {
+      _log.e('deactivateReminder error: $e');
+      rethrow;
     }
   }
 

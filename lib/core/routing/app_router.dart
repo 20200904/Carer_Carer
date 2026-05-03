@@ -11,8 +11,8 @@ import '../../features/letter_explainer/screens/letter_result_screen.dart';
 import '../../features/history/screens/history_screen.dart';
 import '../../features/history/screens/session_detail_screen.dart';
 import '../../features/profile/screens/profile_screen.dart';
-import '../../features/profile/screens/emergency_contacts_screen.dart';
 import '../../features/profile/screens/call_schedule_screen.dart';
+import '../../features/profile/screens/reminders_screen.dart';
 import '../../services/ai_service.dart';
 import '../di/app_mode_provider.dart';
 import '../theme/app_colors.dart';
@@ -84,12 +84,12 @@ final appRouter = GoRouter(
             builder: (context, state) => const ProfileScreen(),
             routes: [
               GoRoute(
-                path: 'emergency-contacts',
-                builder: (context, state) => const EmergencyContactsScreen(),
-              ),
-              GoRoute(
                 path: 'schedule',
                 builder: (context, state) => const CallScheduleScreen(),
+              ),
+              GoRoute(
+                path: 'reminders',
+                builder: (context, state) => const RemindersScreen(),
               ),
             ],
           ),

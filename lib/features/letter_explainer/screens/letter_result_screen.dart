@@ -83,7 +83,7 @@ class _LetterResultScreenState extends ConsumerState<LetterResultScreen> {
       final speech = ref.read(speechServiceProvider);
       final voice = ref.read(preferredVoiceProvider);
       final Uint8List bytes;
-      bytes = await speech.synthesizeTTS(text, voice: voice.azureVoice);
+      bytes = await speech.synthesizeTTS(text, voice: voice.ttsVoice);
 
       final tempDir = Directory.systemTemp;
       final tempFile = File('${tempDir.path}/letter_tts.mp3');

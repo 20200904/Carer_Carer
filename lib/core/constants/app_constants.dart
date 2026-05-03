@@ -9,13 +9,6 @@ class AppConstants {
   // Azure Speech TTS voice options
   static const String defaultVoice = 'en-GB-SoniaNeural';
 
-  // Conversation
-  static const List<String> crisisKeywords = [
-    'chest pain', 'can\'t breathe', 'cannot breathe', 'fallen', 'i\'ve fallen',
-    'i have fallen', 'stroke', 'unconscious', 'can\'t get up', 'cannot get up',
-    'heart attack', 'not breathing', 'collapsed',
-  ];
-
   // Calendar
   static const int calendarLookAheadDays = 7;
   static const int calendarStripDays = 3;

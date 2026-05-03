@@ -2,7 +2,7 @@
 
 **AI voice-first companion for unpaid elderly carers in the UK.**
 
-Cura is a mobile app that provides daily voice check-ins, health tracking, letter explanation, and emergency escalation for unpaid carers looking after elderly loved ones. It uses natural conversation to monitor wellbeing, extract health data, and connect carers with help when they need it most.
+Cura is a mobile app that provides daily voice check-ins, health tracking, and letter explanation for unpaid carers looking after elderly loved ones. It uses natural conversation to monitor wellbeing and extract health data.
 
 Built with Flutter (mobile) + Node.js (backend) + Supabase (database) + Azure AI services.
 
@@ -17,8 +17,6 @@ Built with Flutter (mobile) + Node.js (backend) + Supabase (database) + Azure AI
 **Afternoon Task Management & Letter Help** — Cura organises the day by voicing the 3 most important tasks: hospital appointments, medication refills, DWP letter deadlines. Includes a letter explainer and calendar sync.
 
 **Evening Physical Relief & Wind-Down** — Cura checks in one last time. If the carer reported back pain or stiffness earlier, it suggests a pre-vetted 60-120 second audio stretch routine. Includes stretch routines, emotional support, and day summary.
-
-**Anytime Emergency Escalation** — At any point, if Cura detects crisis keywords or the carer triggers a manual alert, the 3-tier emergency system activates.
 
 ---
 
@@ -38,15 +36,8 @@ Built with Flutter (mobile) + Node.js (backend) + Supabase (database) + Azure AI
 ### Health History
 - 7-day charts for sleep, pain, and mood scores
 - Session transcripts with extracted data
-- Crisis event log
-
-### Emergency Escalation (3-tier)
-1. **Level 1** — In-app 10-second countdown: "Are you okay?"
-2. **Level 2** — Automatic phone call to primary emergency contact via Twilio
-3. **Level 3** — Prompt to dial 999 directly
 
 ### Profile & Scheduling
-- Up to 3 emergency contacts with priority ordering
 - Configurable morning/afternoon/evening call times
 - GP details storage
 - Voice preference selection (4 British English voices)
@@ -77,7 +68,7 @@ Built with Flutter (mobile) + Node.js (backend) + Supabase (database) + Azure AI
 cura/
 ├── lib/
 │   ├── core/
-│   │   ├── constants/       # App config, crisis keywords
+│   │   ├── constants/       # App config
 │   │   ├── di/              # Riverpod providers (DI container)
 │   │   ├── routing/         # GoRouter with 3-tab navigation
 │   │   └── theme/           # Colours, typography, glassmorphic surfaces
@@ -86,9 +77,9 @@ cura/
 │   │   ├── conversation/    # Active session, summary, conversation provider
 │   │   ├── letter_explainer/# Camera capture, result display
 │   │   ├── history/         # Charts, session detail
-│   │   └── profile/         # Profile, emergency contacts, call schedule
+│   │   └── profile/         # Profile, call schedule
 │   ├── models/              # UserProfile, CheckInSession, Medication, etc.
-│   ├── services/            # AI, Speech, Supabase, Twilio, Calendar, Emergency
+│   ├── services/            # AI, Speech, Supabase, Twilio, Calendar
 │   └── main.dart
 ├── backend/
 │   ├── server.js            # Express API (Azure proxy + Twilio webhooks)
@@ -113,12 +104,11 @@ cura/
 | POST | `/api/tts` | Bearer | Azure Speech TTS (returns MP3) |
 | POST | `/api/letter` | Bearer | Letter image analysis (base64 -> JSON) |
 | POST | `/initiate-call` | Bearer | Start Twilio check-in call |
-| POST | `/emergency-call` | Bearer | Call emergency contact |
 | POST | `/twiml` | Twilio sig | TwiML webhook (call greeting) |
 | POST | `/respond` | Twilio sig | Speech processing webhook |
 | POST | `/call-status` | Twilio sig | Call status callback |
 
-Rate limits: 200 req/15min general, 5 calls/5min, 3 emergency calls/5min.
+Rate limits: 200 req/15min general, 5 calls/5min.
 
 ---
 
@@ -127,14 +117,12 @@ Rate limits: 200 req/15min general, 5 calls/5min, 3 emergency calls/5min.
 Supabase PostgreSQL with Row-Level Security on all tables:
 
 - **user_profiles** — Name, mobile, GP info, call schedule preferences
-- **emergency_contacts** — Up to 3, priority-ordered
-- **check_in_sessions** — Transcripts, health scores, crisis flags, duration
+- **check_in_sessions** — Transcripts, health scores, duration
 - **medications** — Extracted from conversations (name, dosage, frequency)
 - **appointments** — Extracted from conversations, synced to device calendar
-- **emergency_events** — Escalation audit trail (level reached, actions taken)
 - **weekly_analyses** — AI-generated weekly summaries
 - **letter_explanations** — Stored letter analysis results
-- **audit_logs** — Login, emergency calls, profile changes
+- **audit_logs** — Login and profile changes
 
 Data redaction: transcripts and letter explanations are automatically masked after 90 days for GDPR compliance.
 
@@ -175,6 +163,7 @@ npm run dev
 Run the migrations in your Supabase SQL editor:
 1. `supabase/migrations/001_initial_schema.sql`
 2. `supabase/migrations/002_security_audit_and_retention.sql`
+3. `supabase/migrations/003_remove_emergency.sql`
 
 ### Deploy to Production
 

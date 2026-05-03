@@ -23,6 +23,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
   bool _saving = false;
   bool _calendarGranted = false;
+  bool _memoryEnabled = false;
 
   @override
   void initState() {
@@ -43,8 +44,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final profile = await ref.read(userProfileProvider.future);
     if (profile != null) _populate(profile);
     final granted = await ref.read(calendarServiceProvider).hasPermission();
+    final memoryEnabled =
+        await ref.read(recentContextServiceProvider).isEnabled();
     if (mounted) {
-      setState(() => _calendarGranted = granted);
+      setState(() {
+        _calendarGranted = granted;
+        _memoryEnabled = memoryEnabled;
+      });
     }
   }
 
@@ -60,7 +66,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   Widget build(BuildContext context) {
     return AppPageScaffold(
       title: 'Profile',
-      subtitle: 'Personal details, safety contacts, scheduling, and how Cura speaks to you.',
+      subtitle: 'Personal details, scheduling, and how Kera speaks to you.',
       showBackButton: false,
       actions: [
         _HeaderActionButton(
@@ -104,19 +110,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ),
           ),
           const SizedBox(height: 28),
-          const AppSectionLabel('Emergency & Schedule'),
-          const SizedBox(height: 12),
-          _NavTile(
-            icon: Icons.contacts_rounded,
-            title: 'Emergency contacts',
-            subtitle: 'Up to 3 people Cura can call',
-            onTap: () => context.push('/profile/emergency-contacts'),
-          ),
+          const AppSectionLabel('Schedule'),
           const SizedBox(height: 12),
           _NavTile(
             icon: Icons.schedule_rounded,
             title: 'Call schedule',
-            subtitle: 'Set times for Cura to ring you',
+            subtitle: 'Set times for Kera to ring you',
             onTap: () => context.push('/profile/schedule'),
           ),
           const SizedBox(height: 28),
@@ -144,7 +143,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Cura reads upcoming events to give you accurate check-ins.',
+                        'Kera reads upcoming events to give you accurate check-ins.',
                         style: TextStyle(
                           fontSize: 14,
                           height: 1.35,
@@ -162,12 +161,72 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             ),
           ),
           const SizedBox(height: 28),
+          const AppSectionLabel('Memory'),
+          const SizedBox(height: 12),
+          GlassPanel(
+            child: Row(
+              children: [
+                _IconBadge(
+                  icon: Icons.psychology_outlined,
+                  color: AppColors.primary,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Let Kera remember your week',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.label(context),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Last 7 days only. No exact scores, medication names, '
+                        'or addresses are referenced.',
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.35,
+                          color: AppColors.hint(context),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch.adaptive(
+                  value: _memoryEnabled,
+                  onChanged: _toggleMemory,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 28),
+          const AppSectionLabel('Reminders'),
+          const SizedBox(height: 12),
+          _NavTile(
+            icon: Icons.alarm_rounded,
+            title: 'Reminders',
+            subtitle: 'Alarms set during your conversations with Kera',
+            onTap: () => context.push('/profile/reminders'),
+          ),
+          const SizedBox(height: 28),
           const AppSectionLabel('Voice'),
           const SizedBox(height: 12),
           const _VoicePicker(),
         ],
       ),
     );
+  }
+
+  /// Memory toggle is itself a deliberate choice, so flipping it always counts
+  /// as a recorded decision — calling `setDecision` (not `setEnabled`) so the
+  /// first-run consent dialog doesn't reappear after the carer has chosen here.
+  Future<void> _toggleMemory(bool value) async {
+    await ref.read(recentContextServiceProvider).setDecision(value);
+    if (mounted) setState(() => _memoryEnabled = value);
   }
 
   Future<void> _toggleCalendar(bool value) async {
@@ -376,7 +435,7 @@ class _VoicePicker extends ConsumerWidget {
           const SizedBox(width: 14),
           Expanded(
             child: Text(
-              "Cura's voice",
+              "Kera's voice",
               style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w600,

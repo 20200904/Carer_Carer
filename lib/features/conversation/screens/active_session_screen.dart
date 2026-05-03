@@ -11,6 +11,7 @@ import '../../../core/theme/app_surfaces.dart';
 import '../../../models/conversation_message.dart';
 import '../../../services/ai_service.dart';
 import '../providers/conversation_provider.dart';
+import '../widgets/reminder_confirmation_card.dart';
 
 class ActiveSessionScreen extends ConsumerStatefulWidget {
   final ConversationContext conversationContext;
@@ -124,33 +125,6 @@ class _ActiveSessionScreenState extends ConsumerState<ActiveSessionScreen>
                 children: [
                   Row(
                     children: [
-                      GlassPanel(
-                        borderRadius: BorderRadius.circular(18),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        onTap: () => _triggerEmergency(context),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.warning_rounded,
-                              color: AppColors.sos(context),
-                              size: 16,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Emergency',
-                              style: TextStyle(
-                                color: AppColors.sos(context),
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                       const Spacer(),
                       GlassPanel(
                         width: 84,
@@ -181,7 +155,7 @@ class _ActiveSessionScreenState extends ConsumerState<ActiveSessionScreen>
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    'Cura',
+                    'Kera',
                     style: TextStyle(
                       fontSize: 30,
                       fontWeight: FontWeight.w500,
@@ -219,6 +193,33 @@ class _ActiveSessionScreenState extends ConsumerState<ActiveSessionScreen>
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (convState.pendingReminderIntent != null) ...[
+                            ReminderConfirmationCard(
+                              intent: convState.pendingReminderIntent!,
+                              onConfirm: () => ref
+                                  .read(conversationProvider(
+                                          widget.conversationContext)
+                                      .notifier)
+                                  .confirmPendingReminder(),
+                              onDismiss: () => ref
+                                  .read(conversationProvider(
+                                          widget.conversationContext)
+                                      .notifier)
+                                  .dismissPendingReminder(),
+                            ),
+                            const SizedBox(height: 14),
+                          ],
+                          if (convState.lastReminderConfirmation != null) ...[
+                            _ReminderToast(
+                              text: convState.lastReminderConfirmation!,
+                              onDismiss: () => ref
+                                  .read(conversationProvider(
+                                          widget.conversationContext)
+                                      .notifier)
+                                  .clearReminderConfirmation(),
+                            ),
+                            const SizedBox(height: 14),
+                          ],
                           if (recent.isNotEmpty) ...[
                             GlassPanel(
                               padding: const EdgeInsets.symmetric(
@@ -299,27 +300,15 @@ class _ActiveSessionScreenState extends ConsumerState<ActiveSessionScreen>
       case ConversationContext.evening:
         return 'Evening check-in';
       default:
-        return 'Chat with Cura';
+        return 'Chat with Kera';
     }
   }
 
   Future<void> _endSession(BuildContext context) async {
     await ref
         .read(conversationProvider(widget.conversationContext).notifier)
-        .endSession(context);
+        .endSession();
     if (mounted) context.pushReplacement('/home/session/summary');
-  }
-
-  Future<void> _triggerEmergency(BuildContext context) async {
-    final emergency = ref.read(emergencyServiceProvider);
-    final profile = ref.read(userProfileProvider).valueOrNull;
-    final convState = ref.read(conversationProvider(widget.conversationContext));
-    await emergency.initiateEscalation(
-      context,
-      triggerText: 'Emergency button pressed during session',
-      userName: profile?.displayName ?? 'the carer',
-      sessionId: convState.sessionId,
-    );
   }
 }
 
@@ -552,7 +541,7 @@ class _StateLabel extends StatelessWidget {
         label = 'Connecting...';
         color = AppColors.secondaryLight;
       case ConversationTurnState.speaking:
-        label = 'Cura is speaking';
+        label = 'Kera is speaking';
         color = AppColors.secondary;
       case ConversationTurnState.finished:
         label = 'Call ended';
@@ -590,7 +579,7 @@ class _MiniTranscriptRow extends StatelessWidget {
           SizedBox(
             width: 44,
             child: Text(
-              isUser ? 'You' : 'Cura',
+              isUser ? 'You' : 'Kera',
               style: TextStyle(
                 color: isUser ? AppColors.primaryLight : AppColors.secondary,
                 fontSize: 13,
@@ -608,6 +597,64 @@ class _MiniTranscriptRow extends StatelessWidget {
                 fontSize: 13,
                 height: 1.4,
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Brief green confirmation banner after a reminder is scheduled. Auto-clears
+/// itself after a few seconds so the conversation UI doesn't accumulate
+/// permanent banners during a session.
+class _ReminderToast extends StatefulWidget {
+  final String text;
+  final VoidCallback onDismiss;
+
+  const _ReminderToast({
+    required this.text,
+    required this.onDismiss,
+  });
+
+  @override
+  State<_ReminderToast> createState() => _ReminderToastState();
+}
+
+class _ReminderToastState extends State<_ReminderToast> {
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(seconds: 5), widget.onDismiss);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassPanel(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          Icon(Icons.check_circle_rounded,
+              color: AppColors.success, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              widget.text,
+              style: TextStyle(
+                color: AppColors.label(context),
+                fontSize: 14,
+                height: 1.35,
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
         ],

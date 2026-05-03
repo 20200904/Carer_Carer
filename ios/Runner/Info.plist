@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Cura</string>
+	<string>Kera</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -27,17 +27,17 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Cura uses your calendar to mention upcoming appointments during check-ins and save appointments you ask it to create.</string>
+	<string>Kera uses your calendar to mention upcoming appointments during check-ins and save appointments you ask it to create.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Cura uses your calendar to mention upcoming appointments during check-ins and save appointments you ask it to create.</string>
+	<string>Kera uses your calendar to mention upcoming appointments during check-ins and save appointments you ask it to create.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Cura uses the camera so you can photograph letters and documents for explanation.</string>
+	<string>Kera uses the camera so you can photograph letters and documents for explanation.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Cura uses the microphone so you can speak during voice check-ins.</string>
+	<string>Kera uses the microphone so you can speak during voice check-ins.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Cura saves generated images and audio attachments only when you ask it to.</string>
+	<string>Kera saves generated images and audio attachments only when you ask it to.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Cura uses your photo library so you can choose a letter or document to explain.</string>
+	<string>Kera uses your photo library so you can choose a letter or document to explain.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

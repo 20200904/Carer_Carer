@@ -148,7 +148,7 @@ class _LetterCaptureScreenState extends ConsumerState<LetterCaptureScreen> {
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
                     child: Text(
-                      'Take a photo of any official letter — Cura will explain it in plain English.',
+                      'Take a photo of any official letter — Kera will explain it in plain English.',
                       style: TextStyle(
                         fontSize: 17,
                         color: hintColor,

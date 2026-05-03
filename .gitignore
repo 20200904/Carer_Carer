@@ -41,8 +41,25 @@ app.*.map.json
 
 # Environment variables — never commit real keys
 .env
+.env.*
+!.env.example
 backend/.env
+backend/.env.*
+!backend/.env.example
 backend/node_modules/
+
+# Demo / scratch (not for the public repo)
+demo/
+
+# Local Claude / agent state
+.claude/
+.claude.json
+CLAUDE.local.md
+
+# OS cruft
+.DS_Store
+Thumbs.db
+desktop.ini
 
 # Android Studio will place build artifacts here
 /android/app/debug

@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 // ignore_for_file: cancel_subscriptions
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -16,9 +16,14 @@ import '../../../models/medication.dart';
 import '../../../models/appointment.dart';
 import '../../../services/speech_service.dart';
 import '../../../services/ai_service.dart';
+import '../../../services/alarm_intent_extractor.dart';
+import '../../../services/intent_classifier.dart';
+import '../../../services/scoring_agent.dart';
+import '../../../services/burden_alarm_service.dart';
 import '../../../services/calendar_service.dart';
+import '../../../services/recent_context_service.dart';
+import '../../../services/reminder_service.dart';
 import '../../../services/supabase_service.dart';
-import '../../../services/emergency_service.dart';
 import '../../../core/di/providers.dart' show VoiceOption;
 
 enum ConversationTurnState {
@@ -35,20 +40,35 @@ class ConversationState {
   final List<ConversationMessage> messages;
   final bool isSessionActive;
   final String? sessionId;
-  final bool crisisDetected;
   final String? errorMessage;
   final double micAmplitude;
   final DateTime? sessionStartedAt;
+
+  /// Reminder Kera thinks the carer just asked for, awaiting explicit
+  /// on-screen confirmation. The UI surfaces this as a card the carer must
+  /// tap to accept — never set silently.
+  final AlarmIntent? pendingReminderIntent;
+
+  /// Brief confirmation banner after a reminder was scheduled. Auto-clears.
+  final String? lastReminderConfirmation;
+
+  /// Classified mode of a [ConversationContext.companion] session. Null
+  /// before the first carer turn has been classified, and stays null for
+  /// scheduled morning/afternoon/evening calls (their tone is set by the
+  /// context itself, not by classification).
+  final SessionIntent? mode;
 
   const ConversationState({
     this.turnState = ConversationTurnState.idle,
     this.messages = const [],
     this.isSessionActive = false,
     this.sessionId,
-    this.crisisDetected = false,
     this.errorMessage,
     this.micAmplitude = 0.0,
     this.sessionStartedAt,
+    this.pendingReminderIntent,
+    this.lastReminderConfirmation,
+    this.mode,
   });
 
   ConversationState copyWith({
@@ -56,20 +76,30 @@ class ConversationState {
     List<ConversationMessage>? messages,
     bool? isSessionActive,
     String? sessionId,
-    bool? crisisDetected,
     String? errorMessage,
     double? micAmplitude,
     DateTime? sessionStartedAt,
+    AlarmIntent? pendingReminderIntent,
+    bool clearPendingReminder = false,
+    String? lastReminderConfirmation,
+    bool clearReminderConfirmation = false,
+    SessionIntent? mode,
   }) {
     return ConversationState(
       turnState: turnState ?? this.turnState,
       messages: messages ?? this.messages,
       isSessionActive: isSessionActive ?? this.isSessionActive,
       sessionId: sessionId ?? this.sessionId,
-      crisisDetected: crisisDetected ?? this.crisisDetected,
       errorMessage: errorMessage,
       micAmplitude: micAmplitude ?? this.micAmplitude,
       sessionStartedAt: sessionStartedAt ?? this.sessionStartedAt,
+      pendingReminderIntent: clearPendingReminder
+          ? null
+          : (pendingReminderIntent ?? this.pendingReminderIntent),
+      lastReminderConfirmation: clearReminderConfirmation
+          ? null
+          : (lastReminderConfirmation ?? this.lastReminderConfirmation),
+      mode: mode ?? this.mode,
     );
   }
 }
@@ -77,11 +107,18 @@ class ConversationState {
 class ConversationNotifier extends StateNotifier<ConversationState> {
   final SpeechService _speech;
   final AiService _ai;
+  final ScoringAgent _scoringAgent;
+  final RecentContextService _recentContext;
   final CalendarService _calendar;
   final SupabaseService _supabase;
-  final EmergencyService _emergency;
+  final BurdenAlarmService? _burdenAlarm;
+  final AlarmIntentExtractor _alarmIntentExtractor;
+  final IntentClassifier _intentClassifier;
+  final ReminderService _reminderService;
+  final void Function()? _onReminderScheduled;
   final ConversationContext _context;
   VoiceOption? _voiceOption;
+  bool _classifying = false;
 
   final AudioRecorder _recorder = AudioRecorder();
   final AudioPlayer _player = AudioPlayer();
@@ -92,21 +129,34 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
   Timer? _maxRecordingTimer;
   bool _isRecording = false;
   String? _calendarContext;
+  String? _recentContextSnippet;
   String? _currentAudioPath;
 
   ConversationNotifier({
     required SpeechService speech,
     required AiService ai,
+    required ScoringAgent scoringAgent,
+    required RecentContextService recentContext,
     required CalendarService calendar,
     required SupabaseService supabase,
-    required EmergencyService emergency,
+    required AlarmIntentExtractor alarmIntentExtractor,
+    required IntentClassifier intentClassifier,
+    required ReminderService reminderService,
     required ConversationContext context,
+    BurdenAlarmService? burdenAlarm,
+    void Function()? onReminderScheduled,
     VoiceOption? voiceOption,
   })  : _speech = speech,
         _ai = ai,
+        _scoringAgent = scoringAgent,
+        _recentContext = recentContext,
         _calendar = calendar,
         _supabase = supabase,
-        _emergency = emergency,
+        _burdenAlarm = burdenAlarm,
+        _alarmIntentExtractor = alarmIntentExtractor,
+        _intentClassifier = intentClassifier,
+        _reminderService = reminderService,
+        _onReminderScheduled = onReminderScheduled,
         _context = context,
         _voiceOption = voiceOption,
         super(const ConversationState());
@@ -129,6 +179,11 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
       _calendarContext = _calendar.formatEventsForLLM(events);
     }
 
+    // Build the recent-context snippet once per session. Privacy-minimised
+    // (band-level summaries, no verbatim transcript text) and ephemeral —
+    // not persisted; rebuilt fresh next session from already-stored data.
+    _recentContextSnippet = await _recentContext.build();
+
     if (userId.isNotEmpty && userId != 'demo') {
       final dbContext = _toSessionContext(_context);
       final sessionId = await _supabase.createSession(CheckInSession(
@@ -140,11 +195,11 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
       state = state.copyWith(sessionId: sessionId);
     }
 
-    await _sendCuraGreeting();
+    await _sendKeraGreeting();
     await _startListening();
   }
 
-  Future<void> endSession(BuildContext context) async {
+  Future<void> endSession() async {
     await _stopListening();
     await _player.stop();
     state = state.copyWith(
@@ -153,21 +208,26 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
     );
 
     if (state.sessionId != null && state.messages.isNotEmpty) {
-      await _finalizeSession(context);
+      await _finalizeSession();
     }
   }
 
   // ─── Conversation Loop ──────────────────────────────────────────────────
 
-  Future<void> _sendCuraGreeting() async {
+  Future<void> _sendKeraGreeting() async {
     state = state.copyWith(turnState: ConversationTurnState.processing);
-    final greetingPrompt = 'Start with a warm ${_context.name} greeting. Keep it under 25 words.';
+    final greetingPrompt = _context == ConversationContext.companion
+        ? 'They have just tapped the orb. Open with the warm, open question '
+            'from your prompt — "Hello, what\'s on your mind?" — and nothing '
+            'else. No follow-up question. Under 12 words.'
+        : 'Start with a warm ${_context.name} greeting. Keep it under 25 words.';
     try {
       final greeting = await _ai.chat(
         history: [],
         userMessage: greetingPrompt,
         context: _context,
         calendarContext: _calendarContext,
+        recentContext: _recentContextSnippet,
       );
       await _playAndAddMessage(greeting, role: MessageRole.assistant);
     } catch (_) {}
@@ -179,7 +239,7 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
       if (!await _recorder.hasPermission()) {
         state = state.copyWith(
           turnState: ConversationTurnState.error,
-          errorMessage: 'Microphone permission is required before Cura can listen.',
+          errorMessage: 'Microphone permission is required before Kera can listen.',
         );
         return;
       }
@@ -291,15 +351,11 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
       );
       state = state.copyWith(messages: [...state.messages, userMsg]);
 
-      if (_emergency.detectCrisis(transcript)) {
-        state = state.copyWith(crisisDetected: true);
-        const crisis =
-            'That sounds serious. I am contacting your emergency contact right now. Please stay calm.';
-        await _playAndAddMessage(crisis, role: MessageRole.assistant);
-        state = state.copyWith(
-            isSessionActive: false, turnState: ConversationTurnState.finished);
-        return;
-      }
+      // Classify the carer's first turn so Kera's reply can already be in
+      // the right tone (rather than only shifting from turn 2 onward).
+      // Only matters for companion sessions; scheduled calls keep their
+      // time-of-day tone and skip classification.
+      await _maybeClassifyMode();
 
       final history = state.messages.sublist(0, state.messages.length - 1);
       final reply = await _ai.chat(
@@ -307,6 +363,8 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
         userMessage: transcript,
         context: _context,
         calendarContext: _calendarContext,
+        recentContext: _recentContextSnippet,
+        mode: state.mode,
         toolExecutor: (name, args) async {
           if (name == 'create_calendar_event') {
             final event = CalendarEvent(
@@ -326,6 +384,11 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
         },
       );
       await _playAndAddMessage(reply, role: MessageRole.assistant);
+
+      // Run reminder-intent extraction in the background after each turn so a
+      // missed-or-slow extractor never blocks the listening cycle. The card
+      // shows up under the orb once the result lands.
+      unawaited(_maybeDetectReminderIntent());
 
       if (state.isSessionActive) await _startListening();
     } catch (e) {
@@ -359,7 +422,7 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
         final voice = _voiceOption;
         final audioBytes = await _speech.synthesizeTTS(
           text,
-          voice: voice?.azureVoice,
+          voice: voice?.ttsVoice,
         );
 
         if (audioBytes.isNotEmpty) {
@@ -405,16 +468,146 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
     await _onSilenceDetected(audioPath);
   }
 
+  // ─── Mode Classification ────────────────────────────────────────────────
+
+  /// Runs the [IntentClassifier] on the carer's first turn so Kera's reply
+  /// can use the matching tone block from the system prompt. Only meaningful
+  /// for [ConversationContext.companion] sessions — for scheduled calls the
+  /// time-of-day context already chooses the tone, and we keep [state.mode]
+  /// null on those so [_finalizeSession] still scores them as check-ins.
+  ///
+  /// Awaited (not background) on purpose: the LLM latency is small and we
+  /// want the very first reply to already be in the right register, rather
+  /// than feeling generic until turn 2.
+  Future<void> _maybeClassifyMode() async {
+    if (_context != ConversationContext.companion) return;
+    if (state.mode != null) return;
+    if (_classifying) return;
+    _classifying = true;
+    try {
+      final mode = await _intentClassifier.classify(state.messages);
+      if (!state.isSessionActive) return;
+      state = state.copyWith(mode: mode);
+    } catch (e) {
+      debugPrint('IntentClassifier error: $e');
+    } finally {
+      _classifying = false;
+    }
+  }
+
+  // ─── Reminder Intent ──────────────────────────────────────────────────────
+
+  /// Runs the reminder-intent extractor over the recent transcript. If a
+  /// high-confidence intent comes back, surfaces it as `pendingReminderIntent`
+  /// — the UI must show a card the carer explicitly accepts before
+  /// [confirmPendingReminder] is called. Never schedules silently.
+  Future<void> _maybeDetectReminderIntent() async {
+    if (state.pendingReminderIntent != null) return; // one at a time
+    try {
+      final intent = await _alarmIntentExtractor.extract(state.messages);
+      if (intent == null) return;
+      if (!state.isSessionActive) return;
+      state = state.copyWith(pendingReminderIntent: intent);
+    } catch (e) {
+      debugPrint('Reminder intent detection error: $e');
+    }
+  }
+
+  /// Carer tapped "Set this reminder" in the confirmation card. Schedule it
+  /// and show a brief "✓ Set" banner.
+  Future<void> confirmPendingReminder() async {
+    final intent = state.pendingReminderIntent;
+    if (intent == null) return;
+
+    final userId = _supabase.currentUserId ?? '';
+    if (userId.isEmpty) {
+      state = state.copyWith(
+        clearPendingReminder: true,
+        lastReminderConfirmation:
+            "Couldn't set the reminder — please try once you're signed in.",
+      );
+      return;
+    }
+
+    try {
+      final reminder = await _reminderService.schedule(
+        userId: userId,
+        kind: intent.kind,
+        label: intent.label,
+        hour: intent.hour,
+        minute: intent.minute,
+        date: intent.date,
+        recurrence: intent.recurrence,
+        sourceSessionId: state.sessionId,
+      );
+      if (reminder != null) {
+        _onReminderScheduled?.call();
+        state = state.copyWith(
+          clearPendingReminder: true,
+          lastReminderConfirmation: 'Reminder set · ${reminder.summary()}',
+        );
+      } else {
+        state = state.copyWith(
+          clearPendingReminder: true,
+          lastReminderConfirmation:
+              "Couldn't save that reminder. You can try again.",
+        );
+      }
+    } catch (e) {
+      debugPrint('confirmPendingReminder error: $e');
+      state = state.copyWith(
+        clearPendingReminder: true,
+        lastReminderConfirmation:
+            "Couldn't save that reminder. You can try again.",
+      );
+    }
+  }
+
+  /// Carer tapped "Not now". Drop the candidate without scheduling.
+  void dismissPendingReminder() {
+    if (state.pendingReminderIntent == null) return;
+    state = state.copyWith(clearPendingReminder: true);
+  }
+
+  /// Lets the screen clear the green "Reminder set" banner once it fades out.
+  void clearReminderConfirmation() {
+    if (state.lastReminderConfirmation == null) return;
+    state = state.copyWith(clearReminderConfirmation: true);
+  }
+
   // ─── Session Finalisation ─────────────────────────────────────────────────
 
-  Future<void> _finalizeSession(BuildContext context) async {
+  Future<void> _finalizeSession() async {
     if (state.sessionId == null || state.messages.isEmpty) return;
 
     final transcript = state.messages.map((m) => m.toJson()).toList();
     final fullText =
         state.messages.map((m) => '${m.role.name}: ${m.content}').join('\n');
 
-    final extracted = await _ai.extractStructuredData(fullText);
+    // Chat-mode companion sessions skip scoring, structured extraction, and
+    // burden re-evaluation. The carer just wanted company — running an
+    // extraction pass over a story about their grandson would be both wrong
+    // and a privacy creep. We still persist the transcript for the carer's
+    // own record.
+    if (state.mode == SessionIntent.chat) {
+      await _supabase.finalizeSession(
+        sessionId: state.sessionId!,
+        transcript: transcript,
+        startedAt: state.sessionStartedAt ?? DateTime.now(),
+        endedAt: DateTime.now(),
+      );
+      return;
+    }
+
+    final scoring = await _scoringAgent.score(transcript: fullText);
+    if (scoring.coverageGaps.isNotEmpty) {
+      debugPrint('[ScoringAgent] coverage gaps: ${scoring.coverageGaps}');
+    }
+    if (scoring.critiqueNotes.isNotEmpty) {
+      debugPrint('[ScoringAgent] critique notes: ${scoring.critiqueNotes}');
+    }
+    debugPrint('[ScoringAgent] trace: ${scoring.trace}');
+    final extracted = scoring.toExtractedData();
 
     await _supabase.finalizeSession(
       sessionId: state.sessionId!,
@@ -425,7 +618,7 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
       painScore: extracted.painScore,
       moodScore: extracted.moodScore,
       painLocation: extracted.painLocation,
-      crisisFlagged: extracted.crisisDetected || state.crisisDetected,
+      dayHeaviness: extracted.dayHeaviness,
     );
 
     final userId = _supabase.currentUserId ?? '';
@@ -467,19 +660,16 @@ class ConversationNotifier extends StateNotifier<ConversationState> {
           title: appointment.title,
           start: dt,
           location: appointment.location,
-          notes: 'Added by Cura',
+          notes: 'Added by Kera',
         ));
       }
     }
 
-    if ((extracted.crisisDetected || state.crisisDetected) && context.mounted) {
-      final profile = await _supabase.fetchProfile();
-      await _emergency.initiateEscalation(
-        context,
-        triggerText: fullText.substring(0, fullText.length.clamp(0, 200)),
-        userName: profile?.displayName ?? 'the carer',
-        sessionId: state.sessionId,
-      );
+    // Re-evaluate burden with the freshly-saved scores so a session that pushed
+    // the carer over threshold triggers the alarm immediately.
+    final alarm = _burdenAlarm;
+    if (alarm != null) {
+      unawaited(alarm.evaluateAndNotify());
     }
   }
 

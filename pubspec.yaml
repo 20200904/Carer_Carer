@@ -43,6 +43,13 @@ dependencies:
   # Background tasks (scheduled calls)
   workmanager: ^0.5.2
 
+  # Local notifications (burden-threshold alarms — Step 3)
+  flutter_local_notifications: ^17.2.3
+
+  # Timezone-aware scheduling for Reminders (zonedSchedule needs both)
+  timezone: ^0.9.4
+  flutter_timezone: ^3.0.1
+
   # Native Calendar (iOS EventKit / Android Calendar API)
   device_calendar: ^4.3.2
 

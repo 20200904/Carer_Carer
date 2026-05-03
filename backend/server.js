@@ -7,10 +7,8 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const { body, validationResult } = require('express-validator');
 const multer = require('multer');
-const sdk = require('microsoft-cognitiveservices-speech-sdk');
-const { OpenAI } = require('openai');
+const { OpenAI, toFile } = require('openai');
 const fs = require('fs');
-const path = require('path');
 const os = require('os');
 
 const app = express();
@@ -42,7 +40,6 @@ const generalLimiter = rateLimit({
 app.use(generalLimiter);
 
 const callLimiter = rateLimit({ windowMs: 5 * 60 * 1000, max: 5, message: { error: 'Call rate limit exceeded.' } });
-const emergencyLimiter = rateLimit({ windowMs: 5 * 60 * 1000, max: 3, message: { error: 'Emergency call rate limit exceeded.' } });
 
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
@@ -59,14 +56,17 @@ const upload = multer({
 
 const server = http.createServer(app);
 
-// ─── Azure OpenAI Client ─────────────────────────────────────────────────────
+// ─── OpenAI Client ───────────────────────────────────────────────────────────
 
-const azureOpenai = new OpenAI({
-  apiKey: process.env.AZURE_OPENAI_KEY,
-  baseURL: `${process.env.AZURE_OPENAI_ENDPOINT}/openai/deployments/${process.env.AZURE_OPENAI_DEPLOYMENT}`,
-  defaultQuery: { 'api-version': process.env.AZURE_OPENAI_API_VERSION || '2024-10-21' },
-  defaultHeaders: { 'api-key': process.env.AZURE_OPENAI_KEY },
+const openai = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
 });
+
+const CHAT_MODEL = process.env.OPENAI_CHAT_MODEL || 'gpt-4o-mini';
+const STT_MODEL = process.env.OPENAI_STT_MODEL || 'whisper-1';
+const TTS_MODEL = process.env.OPENAI_TTS_MODEL || 'tts-1';
+const TTS_VOICE_DEFAULT = process.env.OPENAI_TTS_VOICE || 'nova';
+const VALID_TTS_VOICES = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'];
 
 // ─── Twilio Client ───────────────────────────────────────────────────────────
 
@@ -119,76 +119,34 @@ function escapeXml(text) {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
-// ─── Azure Speech Helpers ─────────────────────────────────────────────────────
+// ─── OpenAI Speech Helpers ────────────────────────────────────────────────────
 
-function createSpeechConfig() {
-  const config = sdk.SpeechConfig.fromSubscription(
-    process.env.AZURE_SPEECH_KEY,
-    process.env.AZURE_SPEECH_REGION
-  );
-  config.speechRecognitionLanguage = 'en-GB';
-  return config;
-}
-
-async function azureSTT(audioFilePath) {
-  return new Promise((resolve, reject) => {
-    const speechConfig = createSpeechConfig();
-    const audioConfig = sdk.AudioConfig.fromWavFileInput(
-      fs.readFileSync(audioFilePath)
-    );
-    const recognizer = new sdk.SpeechRecognizer(speechConfig, audioConfig);
-
-    recognizer.recognizeOnceAsync(
-      (result) => {
-        recognizer.close();
-        if (result.reason === sdk.ResultReason.RecognizedSpeech) {
-          resolve(result.text);
-        } else if (result.reason === sdk.ResultReason.NoMatch) {
-          resolve('');
-        } else {
-          reject(new Error(`Speech recognition failed: ${result.reason}`));
-        }
-      },
-      (err) => {
-        recognizer.close();
-        reject(err);
-      }
-    );
+async function openaiSTT(audioFilePath, originalName = 'audio.wav') {
+  const file = await toFile(fs.createReadStream(audioFilePath), originalName);
+  const result = await openai.audio.transcriptions.create({
+    file,
+    model: STT_MODEL,
+    language: 'en',
   });
+  return result.text || '';
 }
 
-async function azureTTS(text, voiceName = 'en-GB-SoniaNeural') {
-  return new Promise((resolve, reject) => {
-    const speechConfig = createSpeechConfig();
-    speechConfig.speechSynthesisVoiceName = voiceName;
-    speechConfig.speechSynthesisOutputFormat =
-      sdk.SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3;
-
-    const synthesizer = new sdk.SpeechSynthesizer(speechConfig, null);
-
-    synthesizer.speakTextAsync(
-      text,
-      (result) => {
-        synthesizer.close();
-        if (result.reason === sdk.ResultReason.SynthesizingAudioCompleted) {
-          resolve(Buffer.from(result.audioData));
-        } else {
-          reject(new Error(`TTS failed: ${result.reason} — ${result.errorDetails}`));
-        }
-      },
-      (err) => {
-        synthesizer.close();
-        reject(err);
-      }
-    );
+async function openaiTTS(text, voice = TTS_VOICE_DEFAULT) {
+  const safeVoice = VALID_TTS_VOICES.includes(voice) ? voice : TTS_VOICE_DEFAULT;
+  const response = await openai.audio.speech.create({
+    model: TTS_MODEL,
+    voice: safeVoice,
+    input: text,
+    response_format: 'mp3',
   });
+  return Buffer.from(await response.arrayBuffer());
 }
 
-// ─── Azure OpenAI Chat Helper ─────────────────────────────────────────────────
+// ─── OpenAI Chat Helper ───────────────────────────────────────────────────────
 
 async function aiChat(messages, maxTokens = 150) {
-  const response = await azureOpenai.chat.completions.create({
-    model: process.env.AZURE_OPENAI_DEPLOYMENT,
+  const response = await openai.chat.completions.create({
+    model: CHAT_MODEL,
     max_tokens: maxTokens,
     messages,
   });
@@ -196,14 +154,14 @@ async function aiChat(messages, maxTokens = 150) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// API PROXY ENDPOINTS (Flutter app → Backend → Azure)
+// API PROXY ENDPOINTS (Flutter app → Backend → OpenAI)
 // ═══════════════════════════════════════════════════════════════════════════════
 
 // ─── Health check ─────────────────────────────────────────────────────────────
 
 app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
-// ─── /api/transcribe — Azure Speech STT ───────────────────────────────────────
+// ─── /api/transcribe — OpenAI Whisper STT ─────────────────────────────────────
 
 app.post('/api/transcribe', requireApiAuth, upload.single('audio'), async (req, res) => {
   if (!req.file) {
@@ -211,7 +169,7 @@ app.post('/api/transcribe', requireApiAuth, upload.single('audio'), async (req, 
   }
 
   try {
-    const text = await azureSTT(req.file.path);
+    const text = await openaiSTT(req.file.path, req.file.originalname);
     res.json({ text });
   } catch (err) {
     console.error('[STT] Error:', err.message);
@@ -221,7 +179,7 @@ app.post('/api/transcribe', requireApiAuth, upload.single('audio'), async (req, 
   }
 });
 
-// ─── /api/tts — Azure Speech TTS ──────────────────────────────────────────────
+// ─── /api/tts — OpenAI TTS ────────────────────────────────────────────────────
 
 app.post(
   '/api/tts',
@@ -235,7 +193,7 @@ app.post(
     const { text, voice } = req.body;
 
     try {
-      const audioBuffer = await azureTTS(text, voice || 'en-GB-SoniaNeural');
+      const audioBuffer = await openaiTTS(text, voice);
       res.set({
         'Content-Type': 'audio/mpeg',
         'Content-Length': audioBuffer.length,
@@ -248,7 +206,7 @@ app.post(
   }
 );
 
-// ─── /api/chat — Azure OpenAI Chat ────────────────────────────────────────────
+// ─── /api/chat — OpenAI Chat ──────────────────────────────────────────────────
 
 app.post(
   '/api/chat',
@@ -271,7 +229,7 @@ app.post(
   }
 );
 
-// ─── /api/letter — Azure OpenAI Vision (letter explainer) ─────────────────────
+// ─── /api/letter — OpenAI Vision (letter explainer) ───────────────────────────
 
 app.post(
   '/api/letter',
@@ -297,8 +255,8 @@ Rules:
 - Never use the word "you may" — be direct and clear`;
 
     try {
-      const response = await azureOpenai.chat.completions.create({
-        model: process.env.AZURE_OPENAI_DEPLOYMENT,
+      const response = await openai.chat.completions.create({
+        model: CHAT_MODEL,
         max_tokens: 600,
         messages: [
           { role: 'system', content: systemPrompt },
@@ -358,40 +316,6 @@ app.post(
   }
 );
 
-// ─── Emergency call ───────────────────────────────────────────────────────────
-
-app.post(
-  '/emergency-call',
-  requireApiAuth,
-  emergencyLimiter,
-  [
-    body('to').matches(phoneRegex).withMessage('Invalid phone number (E.164)'),
-    body('userName').isString().trim().isLength({ min: 1, max: 100 }),
-    body('contactName').isString().trim().isLength({ min: 1, max: 100 }),
-    body('timestamp').optional().isISO8601(),
-  ],
-  handleValidationErrors,
-  async (req, res) => {
-    const { to, userName, contactName, timestamp } = req.body;
-    try {
-      const safeName = escapeXml(userName.substring(0, 50));
-      const safeContact = escapeXml(contactName.substring(0, 50));
-      const timeStr = timestamp ? new Date(timestamp).toLocaleTimeString('en-GB') : new Date().toLocaleTimeString('en-GB');
-      const message = `Hello ${safeContact}. This is Cura, the AI companion for ${safeName}. ${safeName} has triggered an emergency alert at ${timeStr}. Please check on them as soon as possible.`;
-      const call = await twilioClient.calls.create({
-        to,
-        from: process.env.TWILIO_PHONE_NUMBER,
-        twiml: `<Response><Say voice="Polly.Amy">${message}</Say><Pause length="2"/><Hangup/></Response>`,
-      });
-      console.log(`[Emergency] Call initiated: ${call.sid}`);
-      res.json({ callSid: call.sid });
-    } catch (err) {
-      console.error('[Emergency] Call error:', err.message);
-      res.status(500).json({ error: 'Failed to initiate emergency call' });
-    }
-  }
-);
-
 // ─── TwiML endpoints (Twilio callbacks) ───────────────────────────────────────
 
 app.post('/twiml', requireTwilioSignature, async (req, res) => {
@@ -437,15 +361,6 @@ app.post('/respond', requireTwilioSignature, async (req, res) => {
   console.log(`[Call ${callSid}] User speech received (${speechResult.length} chars)`);
   state.history.push({ role: 'user', content: speechResult });
 
-  const lower = speechResult.toLowerCase();
-  const crisisWords = ["chest pain", "can't breathe", "fallen", "stroke", "unconscious", "heart attack"];
-  if (crisisWords.some(w => lower.includes(w))) {
-    const reply = 'That sounds serious. Please call 999 immediately. I am alerting your emergency contact now. Take care.';
-    callState.delete(callSid);
-    console.log(`[Call ${callSid}] Crisis detected`);
-    return res.type('text/xml').send(`<Response><Say voice="Polly.Amy">${escapeXml(reply)}</Say><Hangup/></Response>`);
-  }
-
   const reply = await aiChat([
     { role: 'system', content: buildSystemPrompt(state.context) },
     ...state.history,
@@ -487,7 +402,7 @@ function buildSystemPrompt(context) {
   return `You are Cura, a warm AI companion for unpaid elderly carers in the UK.
 SAFETY RULES:
 - NEVER diagnose, prescribe, or give medical treatment advice
-- If user mentions chest pain, breathing problems, fallen, stroke: say to call 999 immediately.
+- If the user describes a medical emergency (chest pain, breathing problems, fallen and can't get up, stroke): tell them to call 999 right now if they can.
 - Keep responses under 50 words — this is a phone call
 - Warm, simple British English for someone aged 60-80
 - Ask only one question at a time

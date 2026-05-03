@@ -74,7 +74,7 @@ class _CallScheduleScreenState extends ConsumerState<CallScheduleScreen> {
   Widget build(BuildContext context) {
     return AppPageScaffold(
       title: 'Call schedule',
-      subtitle: 'Choose when Cura should ring you, and use the debug tools to confirm the phone flow is reachable.',
+      subtitle: 'Choose when Kera should ring you, and use the debug tools to confirm the phone flow is reachable.',
       actions: [
         _ScheduleHeaderAction(
           label: _saving ? '...' : 'Save',
@@ -106,9 +106,12 @@ class _CallScheduleScreenState extends ConsumerState<CallScheduleScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Cura will ring your mobile at the times below.',
+                        "Kera will ring your mobile at the times below. "
+                        "It's fine to miss a call — she won't chase, and "
+                        "you can always tap the orb to talk on your own.",
                         style: TextStyle(
                           fontSize: 14,
+                          height: 1.35,
                           color: AppColors.hint(context),
                         ),
                       ),

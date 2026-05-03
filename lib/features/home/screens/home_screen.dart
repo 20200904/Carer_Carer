@@ -8,8 +8,8 @@ import '../../../core/di/app_mode_provider.dart';
 import '../../../core/di/providers.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../features/conversation/providers/conversation_provider.dart';
+import '../../../features/onboarding/widgets/personal_memory_consent_dialog.dart';
 import '../../../services/ai_service.dart';
-import '../../../services/twilio_service.dart';
 import '../widgets/voice_orb_widget.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -23,8 +23,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _sessionActive = false;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeAskMemoryConsent());
+  }
+
+  /// Shows the first-run "should Kera remember your week?" dialog if the
+  /// carer hasn't been asked yet. Result is persisted via
+  /// [RecentContextService.setDecision]. If they dismiss without choosing
+  /// (back-button on Android), we leave the decided flag unset so the
+  /// prompt comes back next launch — better than silently defaulting.
+  Future<void> _maybeAskMemoryConsent() async {
+    final service = ref.read(recentContextServiceProvider);
+    if (await service.hasDecided()) return;
+    if (!mounted) return;
+    final choice = await showPersonalMemoryConsentDialog(context);
+    if (choice == null) return;
+    await service.setDecision(choice);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final context0 = TwilioService.contextForNow();
+    // The orb is the carer's "open the door" gesture: every in-app session
+    // starts in companion mode and the IntentClassifier decides on the
+    // first turn whether it's a task, a check-in, or just a chat. The
+    // morning/afternoon/evening contexts are reserved for Twilio's
+    // scheduled outbound calls.
+    const context0 = ConversationContext.companion;
     final convState = ref.watch(conversationProvider(context0));
     final labelColor = AppColors.label(context);
     final isCompactHeight = MediaQuery.sizeOf(context).height < 760;
@@ -86,16 +111,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 ),
                               ),
                               const SizedBox(width: 16),
-                              Row(
-                                children: [
-                                  _CarerModeButton(
-                                    onTap: () => _toggleCarerMode(context),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  _EmergencyButton(
-                                    onTap: () => _triggerManualEmergency(context),
-                                  ),
-                                ],
+                              _CarerModeButton(
+                                onTap: () => _toggleCarerMode(context),
                               ),
                             ],
                           ),
@@ -137,7 +154,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             panelKey: const ValueKey('home-schedule-card'),
                             icon: Icons.call_outlined,
                             title: 'Schedule my check-ins',
-                            subtitle: 'Set times for Cura to call you',
+                            subtitle: 'Set times for Kera to call you',
                             onTap: () => context.push('/profile/schedule'),
                           ),
                           SizedBox(height: isCompactHeight ? 12 : 18),
@@ -263,16 +280,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
-  Future<void> _triggerManualEmergency(BuildContext context) async {
-    final emergency = ref.read(emergencyServiceProvider);
-    final profile = ref.read(userProfileProvider).valueOrNull;
-    await emergency.initiateEscalation(
-      context,
-      triggerText: 'Manual emergency button pressed',
-      userName: profile?.displayName ?? 'the carer',
-    );
-  }
-
   String _greetingLine() {
     final hour = DateTime.now().hour;
     if (hour < 12) return 'Good morning,';
@@ -287,11 +294,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       case ConversationTurnState.processing:
         return 'Thinking...';
       case ConversationTurnState.speaking:
-        return 'Cura is speaking';
+        return 'Kera is speaking';
       case ConversationTurnState.finished:
         return 'Session complete';
       default:
-        return 'Tap to talk to Cura';
+        return 'Tap to talk to Kera';
     }
   }
 }
@@ -420,35 +427,6 @@ class _CarerModeButton extends ConsumerWidget {
           Icons.person_outline_rounded,
           size: 28,
           color: AppColors.label(context),
-        ),
-      ),
-    );
-  }
-}
-
-class _EmergencyButton extends StatelessWidget {
-  final VoidCallback onTap;
-
-  const _EmergencyButton({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return _GlassPanel(
-      panelKey: const ValueKey('home-sos-button'),
-      width: 58,
-      height: 58,
-      borderRadius: BorderRadius.circular(18),
-      padding: EdgeInsets.zero,
-      onTap: onTap,
-      child: Center(
-        child: Text(
-          'SOS',
-          style: TextStyle(
-            fontSize: 19,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -0.4,
-            color: AppColors.sos(context),
-          ),
         ),
       ),
     );

@@ -65,32 +65,6 @@ class TwilioService {
     }
   }
 
-  /// Triggers a Twilio call to an emergency contact.
-  /// The backend plays a TTS message informing the contact.
-  Future<bool> initiateEmergencyCall({
-    required String toPhoneNumber,
-    required String userName,
-    required String contactName,
-  }) async {
-    if (!_isValidE164(toPhoneNumber)) {
-      _log.e('Invalid emergency phone number format: not E.164');
-      return false;
-    }
-
-    try {
-      final response = await _dio.post('/emergency-call', data: {
-        'to': toPhoneNumber,
-        'userName': userName,
-        'contactName': contactName,
-        'timestamp': DateTime.now().toIso8601String(),
-      });
-      return response.statusCode == 200;
-    } catch (e) {
-      _log.e('Twilio emergency call error: $e');
-      return false;
-    }
-  }
-
   /// Validates E.164 phone number format.
   static bool _isValidE164(String phone) {
     return RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(phone);
